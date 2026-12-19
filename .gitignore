@@ -1,0 +1,9 @@
+.venv/
+tests/sim_build/
+tests/results.xml
+__pycache__/
+*.fst
+*.vcd
+CLAUDE.md
+.github/modernize/
+.DS_Store
