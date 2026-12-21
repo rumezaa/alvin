@@ -25,7 +25,7 @@ module systolic_array #(
    wire [(N+1)*N*8-1:0]           b_wires;
 
   //connect the edges: a_left feeds the first column, b_top feeds the first row
-  genvar i,j;
+  genvar i, j;
   generate
         for (i = 0; i < N; i = i + 1) begin: edges
                 // assign first wire of every row to input wire for each row
