@@ -5,3 +5,4 @@ __pycache__/
 *.fst
 *.vcd
 .DS_Store
+python/*.npz
