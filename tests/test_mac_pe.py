@@ -1,4 +1,4 @@
-"""Tests for mac_pe. Spec: CLAUDE.md -> "Module 1: mac_pe".
+"""Tests for mac_pe (one multiply-accumulate processing element).
 
 Timing pattern used by every test (see step()):
   - change inputs on the FALLING edge of the clock (middle of the cycle, nice and safe)

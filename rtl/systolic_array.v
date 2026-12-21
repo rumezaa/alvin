@@ -5,11 +5,8 @@
 //   b_top  : N weights, one per COLUMN.       Column j lives in b_top[j*8 +: 8]
 //   acc_all: N*N accumulators.                PE[i][j] lives in acc_all[(i*N + j)*32 +: 32]
 //
-// The "+:" syntax means "start here, go up this many bits":
-//   x[16 +: 8]  is the same as  x[23:16]
-//
-// This array does NOT skew its inputs. For now the Python test feeds the inputs
-// already skewed (row i delayed by i ticks, column j delayed by j ticks).
+// Inputs must already be skewed (row i delayed by i ticks, column j by j ticks),
+// see skew.v.
 
 module systolic_array #(
     parameter N = 4
@@ -44,8 +41,7 @@ module systolic_array #(
 
 
 
-    // generate loop (two nested for loops, i = row, j = column) that makes
-    //   one mac_pe per (i, j) and plugs it into the right wires.
+    // one mac_pe per (i, j): i = row, j = column
     generate
         for (i = 0; i < N; i = i + 1) begin : row
             for (j = 0; j < N; j = j + 1) begin : col

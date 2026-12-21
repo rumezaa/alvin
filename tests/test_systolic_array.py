@@ -1,4 +1,4 @@
-"""Tests for systolic_array. Spec: CLAUDE.md -> "Module 2: systolic_array".
+"""Tests for systolic_array (N x N grid of mac_pe), compared against numpy.
 
 The array does not skew its own inputs yet, so Python does it here:
 at tick t, row i gets A[i][t - i] and column j gets B[t - j][j] (0 when out of range).
@@ -6,7 +6,7 @@ Then the a for k and the b for k meet at PE[i][j] on the same tick.
 After K + 2*(N-1) ticks, PE[i][j] holds C[i][j] = sum over k of A[i][k] * B[k][j].
 
 When a test fails it prints the expected and actual C matrices side by side.
-Tip: a wrong ROW usually means an 'a' wire problem, a wrong COLUMN a 'b' wire problem.
+A wrong row usually points at the a wiring, a wrong column at the b wiring.
 """
 import random
 
