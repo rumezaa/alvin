@@ -1,5 +1,5 @@
 // register8.v
-// 8-bit register with synchronous reset and load enable (like a pair of 74LS173s).
+// 8-bit register with synchronous reset and load enable.
 // Used as one link in each skew chain.
 
 module register8 (

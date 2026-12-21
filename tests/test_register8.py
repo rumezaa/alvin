@@ -1,4 +1,4 @@
-"""Tests for register8 (an 8-bit register, like two 74LS173s)."""
+"""Tests for register8 (8-bit register with reset and load enable)."""
 import random
 
 import cocotb
