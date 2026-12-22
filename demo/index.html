@@ -5,77 +5,42 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>alvin: draw a digit</title>
 <style>
-  :root {
-    --bg: #0f1115; --panel: #171a21; --line: #2a2f3a; --text: #e6e8ec;
-    --dim: #8b93a3; --accent: #5ad1a4; --warn: #f2b45a;
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0; min-height: 100vh; background: var(--bg); color: var(--text);
-    font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, sans-serif;
-    display: flex; justify-content: center; padding: 40px 16px;
-  }
-  main { width: 100%; max-width: 820px; }
-  h1 { font-size: 22px; margin: 0 0 4px; }
-  .sub { color: var(--dim); margin: 0 0 28px; }
-  .row { display: flex; gap: 20px; flex-wrap: wrap; }
-  .panel {
-    background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
-    padding: 16px; flex: 1 1 300px;
-  }
-  .label { color: var(--dim); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; margin-bottom: 10px; }
-  #pad {
-    width: 288px; height: 288px; display: block; background: #000; border-radius: 8px;
-    image-rendering: pixelated; cursor: crosshair; touch-action: none;
-  }
-  .buttons { display: flex; gap: 10px; margin-top: 12px; }
-  button {
-    font: inherit; padding: 8px 16px; border-radius: 8px; border: 1px solid var(--line);
-    background: #20242d; color: var(--text); cursor: pointer;
-  }
-  button.primary { background: var(--accent); color: #0b1a14; border-color: var(--accent); font-weight: 600; }
-  button:disabled { opacity: .5; cursor: wait; }
-  #preview { display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; width: 160px; }
-  #preview div {
-    aspect-ratio: 1; border-radius: 2px; background: #000;
-    font-size: 9px; color: #fff8; display: flex; align-items: center; justify-content: center;
-  }
-  #answer { font-size: 64px; font-weight: 700; line-height: 1; margin: 6px 0 4px; color: var(--accent); }
-  #status { color: var(--dim); min-height: 1.5em; }
-  #status.err { color: var(--warn); white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: 12px; }
-  .bars { margin-top: 14px; }
-  .bar { display: grid; grid-template-columns: 16px 1fr 60px; gap: 8px; align-items: center; margin: 3px 0; font-size: 13px; }
-  .bar .track { height: 10px; background: #0b0d11; border-radius: 5px; overflow: hidden; }
-  .bar .fill { height: 100%; background: #3a4150; width: 0; transition: width .25s; }
-  .bar.win .fill { background: var(--accent); }
-  .bar .num { color: var(--dim); text-align: right; font-variant-numeric: tabular-nums; }
+  body { font-family: "Times New Roman", Times, serif; background: #fff; color: #000; margin: 16px; }
+  #pad { width: 256px; height: 256px; background: #000; border: 2px inset #999;
+         image-rendering: pixelated; cursor: crosshair; touch-action: none; }
+  #preview td { width: 18px; height: 18px; font: 9px monospace; text-align: center; }
+  #answer { font-size: 48px; font-weight: bold; }
+  #status.err { color: red; white-space: pre-wrap; font-family: monospace; font-size: 12px; }
+  #bars { font-family: "Courier New", monospace; font-size: 13px; }
+  #bars .win { color: red; font-weight: bold; }
 </style>
 </head>
 <body>
-<main>
-  <h1>draw a digit and alvin will read it yeehawww</h1>
-  <p class="sub">Your drawing becomes 64 numbers, goes through a 4×4 systolic array written in Verilog (simulated with Icarus), and the chip's answer comes back.</p>
+<h1>draw a digit and alvin will read it yeehawww</h1>
+<p>Your drawing becomes 64 numbers, goes through a 4&times;4 systolic array written in
+Verilog (simulated with Icarus), and the chip's answer comes back.</p>
+<hr>
 
-  <div class="row">
-    <div class="panel" style="flex: 0 0 auto">
-      <div class="label">Draw here</div>
-      <canvas id="pad" width="32" height="32"></canvas>
-      <div class="buttons">
-        <button id="run" class="primary">Ask the chip</button>
-        <button id="clear">Clear</button>
-      </div>
-    </div>
+<table cellpadding="8" border="0">
+<tr valign="top">
+  <td>
+    <b>draw here:</b><br>
+    <canvas id="pad" width="32" height="32"></canvas><br>
+    <button id="run">Ask the chip</button>
+    <button id="clear">Clear</button>
+  </td>
+  <td>
+    <b>what the chip sees</b> (8&times;8, 0..16):<br>
+    <table id="preview" border="1" cellspacing="0" cellpadding="0"></table>
+    <p><b>chip says:</b> <span id="answer">?</span></p>
+    <p id="status">Draw something and press the button.</p>
+    <pre id="bars"></pre>
+  </td>
+</tr>
+</table>
 
-    <div class="panel">
-      <div class="label">What the chip sees (8×8, 0..16)</div>
-      <div id="preview"></div>
-      <div class="label" style="margin-top: 18px">Chip says</div>
-      <div id="answer">?</div>
-      <div id="status">Draw something and press the button.</div>
-      <div class="bars" id="bars"></div>
-    </div>
-  </div>
-</main>
+<hr>
+<small>alvin &middot; 4&times;4 MAC array in Verilog &middot; best viewed in any browser</small>
 
 <script>
 // Canvas
@@ -124,26 +89,27 @@ function readBitmap(c = ctx) {
 function drawPreview(pixels) {
   const el = document.getElementById("preview");
   el.innerHTML = "";
-  for (const v of pixels) {
-    const cell = document.createElement("div");
-    const g = Math.round(v / 16 * 255);
-    cell.style.background = `rgb(${g},${g},${g})`;
-    cell.textContent = v || "";
-    el.appendChild(cell);
+  for (let r = 0; r < 8; r++) {
+    const row = el.insertRow();
+    for (let c = 0; c < 8; c++) {
+      const v = pixels[r * 8 + c];
+      const g = Math.round(v / 16 * 255);
+      const cell = row.insertCell();
+      cell.style.background = `rgb(${g},${g},${g})`;
+      cell.style.color = v > 8 ? "#000" : "#fff";
+      cell.textContent = v || "";
+    }
   }
 }
 
 function showScores(scores, pred) {
-  const el = document.getElementById("bars");
   const lo = Math.min(...scores), hi = Math.max(...scores);
-  el.innerHTML = "";
-  scores.forEach((s, d) => {
-    const pct = hi === lo ? 100 : 8 + 92 * (s - lo) / (hi - lo);
-    el.insertAdjacentHTML("beforeend",
-      `<div class="bar ${d === pred ? "win" : ""}"><span>${d}</span>
-       <div class="track"><div class="fill" style="width:${pct}%"></div></div>
-       <span class="num">${s}</span></div>`);
+  const lines = scores.map((sc, d) => {
+    const n = hi === lo ? 30 : 1 + Math.round(29 * (sc - lo) / (hi - lo));
+    const line = `${d} |${"#".repeat(n).padEnd(30)}| ${sc}`;
+    return d === pred ? `<span class="win">${line}  &lt;--</span>` : line;
   });
+  document.getElementById("bars").innerHTML = lines.join("\n");
 }
 
 function setStatus(text, isError = false) {
