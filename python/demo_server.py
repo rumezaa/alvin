@@ -23,6 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 PAGE = ROOT / "demo" / "index.html"
 TESTS = ROOT / "tests"
+VENV_BIN = ROOT / ".venv" / "bin"
 PORT = int(os.environ.get("PORT", 8000))
 
 # one simulation at a time: they share the same build folder
@@ -34,6 +35,9 @@ def run_on_chip(pixels):
         din, dout = Path(tmp) / "in.json", Path(tmp) / "out.json"
         din.write_text(json.dumps(pixels))
         env = {**os.environ, "DIGIT_IN": str(din), "DIGIT_OUT": str(dout)}
+        # the simulation needs cocotb from .venv, even if the server was started without it
+        env["PATH"] = f"{VENV_BIN}{os.pathsep}{env.get('PATH', '')}"
+        env.pop("PYTHONHOME", None)
         start = time.time()
         proc = subprocess.run(
             ["make", "digit"], cwd=TESTS, env=env, capture_output=True, text=True
