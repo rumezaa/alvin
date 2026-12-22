@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>alvin: draw a digit</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --line: #2a2f3a; --text: #e6e8ec;
+    --dim: #8b93a3; --accent: #5ad1a4; --warn: #f2b45a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--text);
+    font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, sans-serif;
+    display: flex; justify-content: center; padding: 40px 16px;
+  }
+  main { width: 100%; max-width: 820px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--dim); margin: 0 0 28px; }
+  .row { display: flex; gap: 20px; flex-wrap: wrap; }
+  .panel {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    padding: 16px; flex: 1 1 300px;
+  }
+  .label { color: var(--dim); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; margin-bottom: 10px; }
+  #pad {
+    width: 288px; height: 288px; display: block; background: #000; border-radius: 8px;
+    image-rendering: pixelated; cursor: crosshair; touch-action: none;
+  }
+  .buttons { display: flex; gap: 10px; margin-top: 12px; }
+  button {
+    font: inherit; padding: 8px 16px; border-radius: 8px; border: 1px solid var(--line);
+    background: #20242d; color: var(--text); cursor: pointer;
+  }
+  button.primary { background: var(--accent); color: #0b1a14; border-color: var(--accent); font-weight: 600; }
+  button:disabled { opacity: .5; cursor: wait; }
+  #preview { display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; width: 160px; }
+  #preview div {
+    aspect-ratio: 1; border-radius: 2px; background: #000;
+    font-size: 9px; color: #fff8; display: flex; align-items: center; justify-content: center;
+  }
+  #answer { font-size: 64px; font-weight: 700; line-height: 1; margin: 6px 0 4px; color: var(--accent); }
+  #status { color: var(--dim); min-height: 1.5em; }
+  #status.err { color: var(--warn); white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: 12px; }
+  .bars { margin-top: 14px; }
+  .bar { display: grid; grid-template-columns: 16px 1fr 60px; gap: 8px; align-items: center; margin: 3px 0; font-size: 13px; }
+  .bar .track { height: 10px; background: #0b0d11; border-radius: 5px; overflow: hidden; }
+  .bar .fill { height: 100%; background: #3a4150; width: 0; transition: width .25s; }
+  .bar.win .fill { background: var(--accent); }
+  .bar .num { color: var(--dim); text-align: right; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<main>
+  <h1>draw a digit and alvin will read it yeehawww</h1>
+  <p class="sub">Your drawing becomes 64 numbers, goes through a 4×4 systolic array written in Verilog (simulated with Icarus), and the chip's answer comes back.</p>
+
+  <div class="row">
+    <div class="panel" style="flex: 0 0 auto">
+      <div class="label">Draw here</div>
+      <canvas id="pad" width="32" height="32"></canvas>
+      <div class="buttons">
+        <button id="run" class="primary">Ask the chip</button>
+        <button id="clear">Clear</button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="label">What the chip sees (8×8, 0..16)</div>
+      <div id="preview"></div>
+      <div class="label" style="margin-top: 18px">Chip says</div>
+      <div id="answer">?</div>
+      <div id="status">Draw something and press the button.</div>
+      <div class="bars" id="bars"></div>
+    </div>
+  </div>
+</main>
+
+<script>
+// Canvas
+const pad = document.getElementById("pad");
+const ctx = pad.getContext("2d", { willReadFrequently: true });
+const SIZE = 32;
+
+function clearPad() {
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, SIZE, SIZE);
+}
+clearPad();
+
+let drawing = false, last = null;
+function point(e) {
+  const r = pad.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * SIZE / r.width, y: (e.clientY - r.top) * SIZE / r.height };
+}
+pad.addEventListener("pointerdown", e => { drawing = true; last = point(e); pad.setPointerCapture(e.pointerId); stroke(last); });
+pad.addEventListener("pointermove", e => { if (drawing) stroke(point(e)); });
+pad.addEventListener("pointerup", () => { drawing = false; last = null; });
+function stroke(p) {
+  ctx.strokeStyle = "#fff";
+  ctx.lineWidth = 3;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(last.x, last.y);
+  ctx.lineTo(p.x, p.y);
+  ctx.stroke();
+  last = p;
+}
+
+// Returns a 32×32 array of 0/1 (1 = ink). bitmap[y][x]
+function readBitmap(c = ctx) {
+  const data = c.getImageData(0, 0, SIZE, SIZE).data;   // RGBA, 4 numbers per pixel
+  const bitmap = [];
+  for (let y = 0; y < SIZE; y++) {
+    const row = [];
+    for (let x = 0; x < SIZE; x++) row.push(data[(y * SIZE + x) * 4] > 127 ? 1 : 0);
+    bitmap.push(row);
+  }
+  return bitmap;
+}
+
+// Display
+function drawPreview(pixels) {
+  const el = document.getElementById("preview");
+  el.innerHTML = "";
+  for (const v of pixels) {
+    const cell = document.createElement("div");
+    const g = Math.round(v / 16 * 255);
+    cell.style.background = `rgb(${g},${g},${g})`;
+    cell.textContent = v || "";
+    el.appendChild(cell);
+  }
+}
+
+function showScores(scores, pred) {
+  const el = document.getElementById("bars");
+  const lo = Math.min(...scores), hi = Math.max(...scores);
+  el.innerHTML = "";
+  scores.forEach((s, d) => {
+    const pct = hi === lo ? 100 : 8 + 92 * (s - lo) / (hi - lo);
+    el.insertAdjacentHTML("beforeend",
+      `<div class="bar ${d === pred ? "win" : ""}"><span>${d}</span>
+       <div class="track"><div class="fill" style="width:${pct}%"></div></div>
+       <span class="num">${s}</span></div>`);
+  });
+}
+
+function setStatus(text, isError = false) {
+  const el = document.getElementById("status");
+  el.textContent = text;
+  el.className = isError ? "err" : "";
+}
+
+drawPreview(new Array(64).fill(0));
+
+// turn the 32×32 bitmap into the 64 numbers the chip expects
+function toPixels(bitmap) {
+  const pixels = new Array(64).fill(0);
+  for (let by = 0; by < 8; by++) {
+    for (let bx = 0; bx < 8; bx++) {
+      let count = 0;
+      for (let dy = 0; dy < 4; dy++) {
+        for (let dx = 0; dx < 4; dx++) {
+          count += bitmap[by * 4 + dy][bx * 4 + dx];
+        }
+      }
+      pixels[by * 8 + bx] = count;
+    }
+  }
+  return pixels;
+}
+
+// The training digits always fill the full height of the box and sit centered
+// left to right. Hand drawings usually don't, so before counting, crop to the ink,
+// scale it up to full height (keeping its shape) and center it.
+const norm = document.createElement("canvas");
+norm.width = norm.height = SIZE;
+const nctx = norm.getContext("2d", { willReadFrequently: true });
+
+function normalize() {
+  const bitmap = readBitmap();
+  let minX = SIZE, minY = SIZE, maxX = -1, maxY = -1;
+  for (let y = 0; y < SIZE; y++) {
+    for (let x = 0; x < SIZE; x++) {
+      if (bitmap[y][x]) {
+        minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+        minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+      }
+    }
+  }
+  if (maxX < 0) return bitmap;  // nothing drawn
+
+  const w = maxX - minX + 1, h = maxY - minY + 1;
+  const scale = Math.min(SIZE / h, SIZE / w);
+  const dw = w * scale, dh = h * scale;
+  nctx.fillStyle = "#000";
+  nctx.fillRect(0, 0, SIZE, SIZE);
+  nctx.drawImage(pad, minX, minY, w, h, (SIZE - dw) / 2, (SIZE - dh) / 2, dw, dh);
+  return readBitmap(nctx);
+}
+
+// send the 64 pixels to the server, get the chip's answer back
+async function predict(pixels) {
+  const res = await fetch("/predict", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pixels }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error);
+  return data;
+}
+
+document.getElementById("run").addEventListener("click", async () => {
+  const btn = document.getElementById("run");
+  const pixels = toPixels(normalize());
+  drawPreview(pixels);
+
+  btn.disabled = true;
+  setStatus("Running on the chip...");
+  try {
+    const result = await predict(pixels);
+
+    document.getElementById("answer").textContent = result.pred;
+    showScores(result.scores, result.pred);
+    const check = result.match ? "matches the Python model exactly" : `differs from Python (it said ${result.golden_pred})`;
+    setStatus(`${result.cycles} clock cycles, ${result.seconds} s in simulation, ${check}.`);
+
+  } catch (err) {
+    setStatus(String(err.message || err), true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.getElementById("clear").addEventListener("click", () => {
+  clearPad();
+  drawPreview(new Array(64).fill(0));
+  document.getElementById("answer").textContent = "?";
+  document.getElementById("bars").innerHTML = "";
+  setStatus("Draw something and press the button.");
+});
+
+</script>
+</body>
+</html>

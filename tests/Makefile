@@ -3,6 +3,7 @@
 #   make                      -> runs test_mac_pe against rtl/mac_pe.v
 #   make TOP=other_module     -> runs test_other_module against rtl/other_module.v
 #   make net                  -> runs the whole digit net on layer_unit (run_net.py)
+#   make digit                -> runs one digit (DIGIT_IN / DIGIT_OUT json files, run_digit.py)
 # Waveforms are saved to sim_build/<module>/<module>.fst  (open with: gtkwave sim_build/mac_pe/mac_pe.fst)
 
 TOP ?= mac_pe
@@ -22,6 +23,9 @@ export PYTHONPATH := $(PWD)/../python:$(PYTHONPATH)
 
 include $(shell cocotb-config --makefiles)/Makefile.sim
 
-.PHONY: net
+.PHONY: net digit
 net:
 	$(MAKE) TOP=layer_unit TEST_MODULE=run_net WAVES=0
+
+digit:
+	$(MAKE) TOP=layer_unit TEST_MODULE=run_digit WAVES=0
