@@ -24,6 +24,8 @@ ROOT = Path(__file__).resolve().parent.parent
 PAGE = ROOT / "demo" / "index.html"
 TESTS = ROOT / "tests"
 VENV_BIN = ROOT / ".venv" / "bin"
+IMAGES = {".gif": "image/gif", ".png": "image/png", ".jpg": "image/jpeg",
+          ".jpeg": "image/jpeg", ".webp": "image/webp", ".svg": "image/svg+xml"}
 PORT = int(os.environ.get("PORT", 8000))
 
 # one simulation at a time: they share the same build folder
@@ -69,9 +71,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path in ("/", "/index.html"):
-            self.send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
-        else:
-            self.send(404, {"error": "not found"})
+            return self.send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
+        # images sitting next to the page, e.g. /thinking.gif
+        name = self.path.lstrip("/")
+        file = PAGE.parent / name
+        if "/" not in name and file.suffix.lower() in IMAGES and file.is_file():
+            return self.send(200, file.read_bytes(), IMAGES[file.suffix.lower()])
+        self.send(404, {"error": "not found"})
 
     def do_POST(self):
         if self.path != "/predict":

@@ -34,6 +34,7 @@ Verilog (simulated with Icarus), and the chip's answer comes back.</p>
     <table id="preview" border="1" cellspacing="0" cellpadding="0"></table>
     <p><b>chip says:</b> <span id="answer">?</span></p>
     <p id="status">Draw something and press the button.</p>
+    <img id="thinking" src="thinking.gif" alt="thinking..." width="160" hidden>
     <pre id="bars"></pre>
   </td>
 </tr>
@@ -178,6 +179,15 @@ async function predict(pixels) {
   return data;
 }
 
+// shown while the chip works: put any image in demo/ named thinking.gif, .png, .jpg or .webp
+const thinking = document.getElementById("thinking");
+const kinds = ["gif", "png", "jpg", "jpeg", "webp"];
+let thinkingOk = true, kind = 0;
+thinking.addEventListener("error", () => {
+  if (++kind < kinds.length) thinking.src = "thinking." + kinds[kind];
+  else thinkingOk = false;
+});
+
 document.getElementById("run").addEventListener("click", async () => {
   const btn = document.getElementById("run");
   const pixels = toPixels(normalize());
@@ -185,6 +195,7 @@ document.getElementById("run").addEventListener("click", async () => {
 
   btn.disabled = true;
   setStatus("Running on the chip...");
+  thinking.hidden = !thinkingOk;
   try {
     const result = await predict(pixels);
 
@@ -196,6 +207,7 @@ document.getElementById("run").addEventListener("click", async () => {
   } catch (err) {
     setStatus(String(err.message || err), true);
   } finally {
+    thinking.hidden = true;
     btn.disabled = false;
   }
 });
