@@ -6,3 +6,6 @@ __pycache__/
 *.vcd
 .DS_Store
 python/*.npz
+data/
+python/gesture_model/*.npz
+python/gesture_model/*.png
