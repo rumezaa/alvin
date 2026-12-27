@@ -4,6 +4,7 @@
 #   make TOP=other_module     -> runs test_other_module against rtl/other_module.v
 #   make net                  -> runs the whole digit net on layer_unit (run_net.py)
 #   make digit                -> runs one digit (DIGIT_IN / DIGIT_OUT json files, run_digit.py)
+#   make gesture              -> runs the gesture CNN on layer_unit (run_gesture.py, NUM_GESTURES=40)
 # Waveforms are saved to sim_build/<module>/<module>.fst  (open with: gtkwave sim_build/mac_pe/mac_pe.fst)
 
 TOP ?= mac_pe
@@ -19,13 +20,16 @@ WAVES = 1
 SIM_BUILD = sim_build/$(TOP)
 
 # Lets test files import python/quantize.py (golden model)
-export PYTHONPATH := $(PWD)/../python:$(PYTHONPATH)
+export PYTHONPATH := $(PWD)/../python:$(PWD)/../python/gesture_model:$(PYTHONPATH)
 
 include $(shell cocotb-config --makefiles)/Makefile.sim
 
-.PHONY: net digit
+.PHONY: net digit gesture
 net:
 	$(MAKE) TOP=layer_unit TEST_MODULE=run_net WAVES=0
 
 digit:
 	$(MAKE) TOP=layer_unit TEST_MODULE=run_digit WAVES=0
+
+gesture:
+	$(MAKE) TOP=layer_unit TEST_MODULE=run_gesture WAVES=0

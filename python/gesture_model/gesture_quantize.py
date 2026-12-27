@@ -97,6 +97,9 @@ def pick_shift(accs):
             return i
 
 
+# ---------------------------------------------------------------- checks + main
+
+
 def check_conv():
     """Your im2col conv must give exactly what PyTorch's conv1d gives, on random ints."""
     rng = np.random.default_rng(0)
