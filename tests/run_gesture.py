@@ -15,6 +15,7 @@ For one gesture x (3, 315):
     fc on chip:     h2 flattened (144,) @ Wf (144, 8), raw sums -> 8 scores
 """
 
+import json
 import os
 from pathlib import Path
 
@@ -38,6 +39,11 @@ WEIGHTS = (
     / "gesture_model"
     / "gesture_weights_int8.npz"
 )
+CYCLES_OUT = Path(__file__).resolve().parent / "sim_build" / "gesture_cycles.json"
+
+
+def now_cycles():
+    return get_sim_time("ns") / 10  # the clock period is 10 ns
 
 
 # ---------------------------------------------------------------- layers on the chip
@@ -84,6 +90,7 @@ async def run_gesture(dut):
     await reset(dut)
     start = get_sim_time("ns")
     chip_preds = []
+    layer_cycles = {"conv1": 0, "conv2": 0, "fc": 0}
 
     for i, x in enumerate(X):
         # the golden model, one layer at a time, to compare against
@@ -92,22 +99,29 @@ async def run_gesture(dut):
         g_scores = golden_forward(x, W1q, W2q, Wfq, shift1, shift2)
 
         # the same three layers on the chip, each must match exactly
+        t0 = now_cycles()
         h1 = await conv_on_chip(dut, x, W1q, shift1)
+        t1 = now_cycles()
         assert np.array_equal(
             h1, g_h1
         ), f"conv1 mismatch on gesture {i} ({GESTURES[y[i]]})"
 
         h2 = await conv_on_chip(dut, h1, W2q, shift2)
+        t2 = now_cycles()
         assert np.array_equal(
             h2, g_h2
         ), f"conv2 mismatch on gesture {i} ({GESTURES[y[i]]})"
 
         scores = await fc_on_chip(dut, h2, Wfq)
+        t3 = now_cycles()
         assert np.array_equal(
             scores, g_scores
         ), f"fc mismatch on gesture {i} ({GESTURES[y[i]]})"
 
         chip_preds.append(np.argmax(scores))
+        layer_cycles["conv1"] += t1 - t0
+        layer_cycles["conv2"] += t2 - t1
+        layer_cycles["fc"] += t3 - t2
 
         if (i + 1) % 10 == 0:
             dut._log.info(f"{i + 1} / {count} gestures done")
@@ -116,3 +130,8 @@ async def run_gesture(dut):
     acc = 100 * np.mean(np.array(chip_preds) == y)
     dut._log.info(f"chip matches golden on all {count} gestures, accuracy {acc:.2f}%")
     dut._log.info(f"about {cycles:.0f} clock cycles per gesture")
+
+    # measured cycles per layer, for gesture_measure.py (M4) to check its formulas against
+    per_layer = {name: c / count for name, c in layer_cycles.items()}
+    dut._log.info(f"cycles per layer: {per_layer}")
+    CYCLES_OUT.write_text(json.dumps(per_layer, indent=2))
