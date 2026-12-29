@@ -4,10 +4,6 @@ Run `make gesture` in tests/ first (it saves the measured cycles per layer to
 tests/sim_build/gesture_cycles.json), then here:
     python gesture_measure.py
 
-You predict each layer's cycles with a formula, and main() checks your prediction
-against what the simulation measured. If they match, you really understand where
-the time goes, and then you can see which part of the chip to fix in M5.
-
 Every layer is one matmul on the chip:  A (M x K)  @  B (K x out)
     conv1:  M = window positions, K = C*k numbers per window, out = filters
     conv2:  same idea, its input is h1
