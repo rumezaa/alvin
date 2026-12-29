@@ -4,6 +4,8 @@ Unlike the systolic_array tests, Python does no skewing here:
 on tick t it sends column t of A and row t of B, plain, and the hardware
 makes the staircase itself.
 """
+import random
+
 import numpy as np
 
 import cocotb
@@ -48,6 +50,7 @@ async def setup(dut):
     dut.en.value = 0
     dut.a_col.value = 0
     dut.b_row.value = 0
+    dut.first.value = 0
     for _ in range(2):
         await RisingEdge(dut.clk)
     dut.rst.value = 0
@@ -166,3 +169,135 @@ async def test_enable_pause(dut):
     A = rng.integers(-128, 128, (n, 8), dtype=np.int64)
     B = rng.integers(-128, 128, (8, n), dtype=np.int64)
     check(await run_matmul(dut, A, B, pause_at=3), A @ B, "paused 3 ticks at t=3 (is en wired to the skews too?)")
+
+
+# ---------------- the first flag: passes back to back ----------------
+
+
+def read_grid(dut, name):
+    """acc_all / result_all -> N x N numpy array of signed ints."""
+    n = get_n(dut)
+    bits = getattr(dut, name).value
+    assert bits.is_resolvable, (
+        f"{name} has x or z bits, so some PEs are not driven.\n"
+        "z = a wire connected to nothing (a PE output not hooked up?)\n"
+        "x = unknown (first_in of some PE not connected, or a register never reset?)\n"
+        f"{name} = {bits}"
+    )
+    raw = bits.to_unsigned()
+    c = np.zeros((n, n), dtype=np.int64)
+    for i in range(n):
+        for j in range(n):
+            word = (raw >> ((i * n + j) * 32)) & 0xFFFFFFFF
+            c[i, j] = word - (1 << 32) if word & 0x80000000 else word
+    return c
+
+
+def make_stream(passes, n):
+    """Glue the passes into one stream and work out the expected acc/result per step."""
+    A_cols, B_rows, firsts, accs, results = [], [], [], [], []
+    prev = np.zeros((n, n), dtype=np.int64)
+    for A, B in passes + [(np.zeros((n, 1), int), np.zeros((1, n), int))]:  # + flush
+        running = np.zeros((n, n), dtype=np.int64)
+        for k in range(A.shape[1]):
+            A_cols.append(A[:, k])
+            B_rows.append(B[k, :])
+            firsts.append(int(k == 0))
+            running = running + np.outer(A[:, k], B[k, :])
+            accs.append(running.copy())
+            results.append(prev.copy())
+        prev = running
+    return A_cols, B_rows, firsts, accs, results
+
+
+def show(name, want, got, t):
+    bad = [(i, j) for i in range(want.shape[0]) for j in range(want.shape[1]) if want[i, j] != got[i, j]]
+    return (
+        f"{name} wrong after tick {t}, at PE[i][j] {bad[:6]}{' ...' if len(bad) > 6 else ''}\n"
+        f"expected:\n{want}\ngot:\n{got}"
+    )
+
+
+async def run_stream(dut, passes, bubbles=0.0, seed=0):
+    """Feed the passes back to back, NOT skewed (matmul_unit skews a, b and first itself),
+    and check acc_all and result_all after every tick."""
+    n = get_n(dut)
+    rng = random.Random(seed)
+    A_cols, B_rows, firsts, accs, results = make_stream(passes, n)
+    G = len(firsts)
+    t = 0
+    while t < G + 3 * (n - 1) + 2:
+        await FallingEdge(dut.clk)
+        if bubbles and rng.random() < bubbles:
+            before = (read_grid(dut, "acc_all"), read_grid(dut, "result_all"))
+            dut.en.value = 0
+            dut.first.value = rng.getrandbits(1)
+            dut.a_col.value = rng.getrandbits(8 * n)
+            dut.b_row.value = rng.getrandbits(8 * n)
+            await RisingEdge(dut.clk)
+            await ReadOnly()
+            assert np.array_equal(read_grid(dut, "acc_all"), before[0]), "en=0 changed acc_all"
+            assert np.array_equal(read_grid(dut, "result_all"), before[1]), "en=0 changed result_all"
+            continue
+        dut.en.value = 1
+        dut.a_col.value = pack(A_cols[t] if t < G else [0] * n)
+        dut.b_row.value = pack(B_rows[t] if t < G else [0] * n)
+        dut.first.value = firsts[t] if t < G else 0
+        await RisingEdge(dut.clk)
+        await ReadOnly()
+
+        want_acc = np.zeros((n, n), dtype=np.int64)
+        want_res = np.zeros((n, n), dtype=np.int64)
+        for i in range(n):
+            for j in range(n):
+                g = min(t - i - j, G - 1)
+                if g >= 0:
+                    want_acc[i, j] = accs[g][i, j]
+                    want_res[i, j] = results[g][i, j]
+        got_acc, got_res = read_grid(dut, "acc_all"), read_grid(dut, "result_all")
+        assert np.array_equal(got_res, want_res), show("result_all", want_res, got_res, t)
+        assert np.array_equal(got_acc, want_acc), show("acc_all", want_acc, got_acc, t)
+        t += 1
+
+    A, B = passes[-1]
+    got = read_grid(dut, "result_all")
+    assert np.array_equal(got, A @ B), show("final result_all", A @ B, got, t)
+
+
+def rand_pass(rng, n, K, lo=-128, hi=127):
+    A = np.array([[rng.randint(lo, hi) for _ in range(K)] for _ in range(n)], dtype=np.int64)
+    B = np.array([[rng.randint(lo, hi) for _ in range(n)] for _ in range(K)], dtype=np.int64)
+    return A, B
+
+
+@cocotb.test()
+async def test_first_back_to_back(dut):
+    """6 passes of K=7 with first instead of clear: no gaps, every answer right."""
+    await setup(dut)
+    rng = random.Random(1)
+    await run_stream(dut, [rand_pass(rng, get_n(dut), 7) for _ in range(6)])
+
+
+@cocotb.test()
+async def test_first_mixed_k(dut):
+    """Passes of K = 1, 2, 15, 3, 40, 5, 80 back to back."""
+    await setup(dut)
+    rng = random.Random(2)
+    await run_stream(dut, [rand_pass(rng, get_n(dut), K) for K in (1, 2, 15, 3, 40, 5, 80)])
+
+
+@cocotb.test()
+async def test_first_en_bubbles(dut):
+    """en=0 on ~30% of ticks (junk inputs, junk first): everything, skews too, pauses."""
+    await setup(dut)
+    rng = random.Random(3)
+    passes = [rand_pass(rng, get_n(dut), rng.randint(1, 12)) for _ in range(8)]
+    await run_stream(dut, passes, bubbles=0.3, seed=3)
+
+
+@cocotb.test()
+async def test_first_random(dut):
+    """20 passes, random K 1..20, random int8."""
+    await setup(dut)
+    rng = random.Random(4)
+    await run_stream(dut, [rand_pass(rng, get_n(dut), rng.randint(1, 20)) for _ in range(20)])

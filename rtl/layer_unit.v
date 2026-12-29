@@ -30,7 +30,9 @@ module layer_unit #(
         .en     (en),
         .a_col (a_col),
         .b_row (b_row),
-        .acc_all    (acc_all)
+        .first (1'b0),          // layer_unit uses clear; the first flag is for tile_engine
+        .acc_all    (acc_all),
+        .result_all ()
     );
 
     //   Each one reads one 32-bit slice of acc_all and drives one 8-bit slice of q_all.
