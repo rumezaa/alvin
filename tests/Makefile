@@ -5,6 +5,7 @@
 #   make net                  -> runs the whole digit net on layer_unit (run_net.py)
 #   make digit                -> runs one digit (DIGIT_IN / DIGIT_OUT json files, run_digit.py)
 #   make gesture              -> runs the gesture CNN on layer_unit (run_gesture.py, NUM_GESTURES=40)
+#   make gesture_engine       -> runs the gesture CNN on tile_engine (run_gesture_engine.py)
 # Waveforms are saved to sim_build/<module>/<module>.fst  (open with: gtkwave sim_build/mac_pe/mac_pe.fst)
 
 TOP ?= mac_pe
@@ -24,7 +25,7 @@ export PYTHONPATH := $(PWD)/../python:$(PWD)/../python/gesture_model:$(PYTHONPAT
 
 include $(shell cocotb-config --makefiles)/Makefile.sim
 
-.PHONY: net digit gesture
+.PHONY: net digit gesture gesture_engine
 net:
 	$(MAKE) TOP=layer_unit TEST_MODULE=run_net WAVES=0
 
@@ -33,3 +34,6 @@ digit:
 
 gesture:
 	$(MAKE) TOP=layer_unit TEST_MODULE=run_gesture WAVES=0
+
+gesture_engine:
+	$(MAKE) TOP=tile_engine TEST_MODULE=run_gesture_engine WAVES=0
