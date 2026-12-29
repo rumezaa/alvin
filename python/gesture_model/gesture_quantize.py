@@ -7,13 +7,13 @@ The chip only does int8 x int8 -> 32-bit sums, relu_quant (ReLU, >> shift, clip 
 and nothing else. golden_forward() below must use only those operations (plus max-pool),
 so that in M3 the chip can be compared with it number for number.
 
-Pipeline for one gesture x (3 channels x 315 steps), all integers:
-    x_q   = quantize_inputs(x)                          int8, (3, 315)
-    h1    = maxpool(relu_quant(conv(x_q, W1q), shift1))  0..127, (8, 78)
-    h2    = maxpool(relu_quant(conv(h1,  W2q), shift2))  0..127, (8, 18)
+Pipeline for one gesture x (3 channels x 52 steps), all integers:
+    x_q   = quantize_inputs(x)                          int8, (3, 52)
+    h1    = maxpool(relu_quant(conv(x_q, W1q), shift1))  0..127, (8, 24)
+    h2    = maxpool(relu_quant(conv(h1,  W2q), shift2))  0..127, (8, 10)
     score = Wfq @ h2 flattened                           raw sums, (8,)  -> argmax
 
-With the current weights: shift1 8, shift2 8, float 93.77% -> int8 93.77%.
+With the current weights: shift1 8, shift2 7, float 94.58% -> int8 94.64%.
 """
 
 from pathlib import Path
@@ -24,7 +24,7 @@ import torch.nn.functional as F
 from gesture_data import load
 
 HERE = Path(__file__).parent
-S_IN = 16  # input scale: biggest |x| is about 7.6, and 7.6 * 16 = 122 still fits in 127
+S_IN = 16  # input scale: biggest |x| is about 4.2, so 4.2 * 16 = 67 (24..30 give the same accuracy)
 
 # ---------------------------------------------------------------- quantization + golden model
 
@@ -39,7 +39,7 @@ def quantize_inputs(X, s=S_IN):
     return np.clip(np.round(X * s), -127, 127).astype(np.int64)
 
 
-def im2col(x, k=5, stride=2):
+def im2col(x, k=5, stride=1):
     C, L = x.shape
 
     P = (L - k) // stride + 1  # gives us how many windows
@@ -103,11 +103,11 @@ def pick_shift(accs):
 def check_conv():
     """Your im2col conv must give exactly what PyTorch's conv1d gives, on random ints."""
     rng = np.random.default_rng(0)
-    for C, L in ((3, 315), (8, 78)):
+    for C, L in ((3, 52), (8, 24)):
         x = rng.integers(-127, 128, (C, L))
         W = rng.integers(-127, 128, (8, C, 5))
         ref = F.conv1d(
-            torch.tensor(x[None]).double(), torch.tensor(W).double(), stride=2
+            torch.tensor(x[None]).double(), torch.tensor(W).double(), stride=1
         )[0]
         mine = conv_acc(x, W)
         assert mine is not None, "conv_acc returned nothing"
@@ -123,8 +123,8 @@ def check_conv():
 def float_forward(X, W1, W2, Wf):
     """The trained float model, for comparison (same math as gesture_train.py in eval mode)."""
     t = torch.tensor(X)
-    h = F.max_pool1d(F.relu(F.conv1d(t, torch.tensor(W1), stride=2)), 2)
-    h = F.max_pool1d(F.relu(F.conv1d(h, torch.tensor(W2), stride=2)), 2)
+    h = F.max_pool1d(F.relu(F.conv1d(t, torch.tensor(W1), stride=1)), 2)
+    h = F.max_pool1d(F.relu(F.conv1d(h, torch.tensor(W2), stride=1)), 2)
     return (h.flatten(1) @ torch.tensor(Wf).T).numpy()
 
 

@@ -10,8 +10,7 @@ pass by itself. Because b_buf keeps its contents, each group of filters (B) is
 loaded once and then reused for every group of windows (A).
 
 Every byte written into a buffer is counted, so at the end you can compare with
-run_gesture.py, which sent both A and B again on every pass
-(conv1 9,360, conv2 6,400, fc 2,304 bytes per gesture).
+run_gesture.py, which sent both A and B again on every pass (the "before" column).
 """
 
 import os
@@ -23,6 +22,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 from cocotb.utils import get_sim_time
 from gesture_model.gesture_data import GESTURES, load
+from gesture_model.gesture_measure import bytes_in, layer_shapes
 from gesture_model.gesture_quantize import (
     conv_acc,
     golden_forward,
@@ -253,7 +253,7 @@ async def run_gesture_engine(dut):
     acc = 100 * np.mean(np.array(chip_preds) == y)
     dut._log.info(f"chip matches golden on all {count} gestures, accuracy {acc:.2f}%")
 
-    before = {"conv1": 9360, "conv2": 6400, "fc": 2304}
+    before = {name: bytes_in(M, K, out) for name, M, K, out in layer_shapes()}
     lines = [
         "",
         f"{'layer':6} {'A bytes':>8} {'B bytes':>8} {'total':>7} {'before':>7} {'cycles':>7}",

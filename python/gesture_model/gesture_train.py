@@ -3,7 +3,7 @@
 Run from this folder (after python gesture_data.py):
     python gesture_train.py
 
-Input:  one gesture = 3 channels (accelerometer x, y, z) x 315 time steps
+Input:  one gesture = 3 channels (accelerometer x, y, z) x 52 time steps (315 averaged in blocks of 6)
 Output: which of the 8 gestures it was (0..7)
 Saves the weights to gesture_weights_float.npz and the confusion matrix to confusion.png.
 """
@@ -25,17 +25,17 @@ x_test_t = torch.tensor(d["X_test"], dtype=torch.float32)
 y_train_t = torch.tensor(d["y_train"])
 y_test_t = torch.tensor(d["y_test"])
 
-# shapes along time: 315 -> conv 156 -> pool 78 -> conv 37 -> pool 18, so 8 x 18 = 144 into the Linear
+# shapes along time: 52 -> conv 48 -> pool 24 -> conv 20 -> pool 10, so 8 x 10 = 80 into the Linear
 model = nn.Sequential(
-    nn.Conv1d(in_channels=3, out_channels=8, kernel_size=5, stride=2, bias=False),
+    nn.Conv1d(in_channels=3, out_channels=8, kernel_size=5, stride=1, bias=False),
     nn.ReLU(),
     nn.MaxPool1d(2),
-    nn.Conv1d(in_channels=8, out_channels=8, kernel_size=5, stride=2, bias=False),
+    nn.Conv1d(in_channels=8, out_channels=8, kernel_size=5, stride=1, bias=False),
     nn.ReLU(),
     nn.MaxPool1d(2),
     nn.Flatten(),
-    nn.Dropout(0.5),  # training only: randomly zeroes half the 144 inputs each step
-    nn.Linear(144, 8, bias=False),
+    nn.Dropout(0.5),  # training only: randomly zeroes half the 80 inputs each step
+    nn.Linear(80, 8, bias=False),
 )
 print(model(x_train_t[:2]).shape)
 
@@ -88,7 +88,7 @@ with torch.no_grad():
 weights = {
     "conv1": model[0].weight.detach().numpy(),  # (8, 3, 5)
     "conv2": model[3].weight.detach().numpy(),  # (8, 8, 5)
-    "fc": model[8].weight.detach().numpy(),  # (8, 144)
+    "fc": model[8].weight.detach().numpy(),  # (8, 80)
 }
 np.savez(Path(__file__).with_name("gesture_weights_float.npz"), **weights)
 print("saved", {k: v.shape for k, v in weights.items()})

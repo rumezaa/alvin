@@ -26,7 +26,7 @@ for c, name in enumerate(GESTURES):
     print(f"  {c}    {name:12s} {np.sum(y == c):5d} {np.sum(d['y_test'] == c):5d}")
 
 first = X[0]
-print(f"\nfirst training gesture: label {y[0]} ({GESTURES[y[0]]}), first 10 of 315 time steps")
+print(f"\nfirst training gesture: label {y[0]} ({GESTURES[y[0]]}), first 10 of {X.shape[2]} time steps")
 print("  t       x       y       z")
 for i in range(10):
     print(f"{i:3d} {first[0, i]:7.3f} {first[1, i]:7.3f} {first[2, i]:7.3f}")

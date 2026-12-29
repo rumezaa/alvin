@@ -1,4 +1,4 @@
-"""M4: where do the 3058 cycles go?
+"""M4: where do the chip's cycles go?
 
 Run `make gesture` in tests/ first (it saves the measured cycles per layer to
 tests/sim_build/gesture_cycles.json), then here:
@@ -19,7 +19,7 @@ CLOCK_HZ = 50e6  # Tang Nano 20K clock (27 MHz crystal, a PLL can make 50 MHz)
 BAUD = 115_200  # UART speed
 BITS_PER_BYTE = 10  # UART sends a start bit + 8 data bits + a stop bit
 
-L, C_IN, K_SIZE, STRIDE, FILTERS, CLASSES = 315, 3, 5, 2, 8, 8
+L, C_IN, K_SIZE, STRIDE, FILTERS, CLASSES = 52, 3, 5, 1, 8, 8
 
 MEASURED = (
     Path(__file__).resolve().parent.parent.parent
@@ -34,18 +34,18 @@ MEASURED = (
 
 # Each layer as one matmul (name, M, K, out): M windows, K numbers per window, out filters.
 def layer_shapes():
-    # conv1: input x is (3, 315)
-    P1 = (L - K_SIZE) // STRIDE + 1  # 156 window positions
+    # conv1: input x is (3, 52)
+    P1 = (L - K_SIZE) // STRIDE + 1  # 48 window positions
     K1 = C_IN * K_SIZE  # 15 numbers per window
-    L1 = P1 // 2  # h1 is 78 long after maxpool
+    L1 = P1 // 2  # h1 is 24 long after maxpool
 
-    # conv2: input h1 is (8, 78)
-    P2 = (L1 - K_SIZE) // STRIDE + 1  # 37 window positions
+    # conv2: input h1 is (8, 24)
+    P2 = (L1 - K_SIZE) // STRIDE + 1  # 20 window positions
     K2 = FILTERS * K_SIZE  # 40 numbers per window
-    L2 = P2 // 2  # h2 is 18 long after maxpool
+    L2 = P2 // 2  # h2 is 10 long after maxpool
 
-    # fc: input h2 (8, 18) flattened into one row
-    K3 = FILTERS * L2  # 144
+    # fc: input h2 (8, 10) flattened into one row
+    K3 = FILTERS * L2  # 80
 
     return [
         ("conv1", P1, K1, FILTERS),
@@ -76,7 +76,7 @@ def bytes_in(M, K, out, n=N):
     return passes(M, out, n) * K * per_cycle
 
 
-# Seconds on the board: compute at CLOCK_HZ, and the gesture over UART (945 in, 1 out).
+# Seconds on the board: compute at CLOCK_HZ, and the gesture over UART (156 in, 1 out).
 def board_times(total_cycles):
     compute = total_cycles / CLOCK_HZ
     uart_bytes = C_IN * L + 1  # the gesture in, the prediction out

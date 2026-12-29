@@ -1,18 +1,18 @@
 """Run the int8 gesture CNN on the chip (layer_unit, in simulation).
 
 Run from the tests folder, after `python gesture_quantize.py` in python/gesture_model:
-    make gesture                         first 40 test gestures (about 15 s)
+    make gesture                         first 40 test gestures (about 5 s)
     NUM_GESTURES=200 make gesture        about 1 minute
-    NUM_GESTURES=3582 make gesture       all of them (about 18 minutes)
+    NUM_GESTURES=3582 make gesture       all of them (about 7 minutes)
 
 Python only reshapes data (im2col, max-pool, flatten). The chip does every multiply-add
 and every relu_quant. Each layer's output must equal the golden model's, number for number.
 
-For one gesture x (3, 315):
-    conv1 on chip:  im2col(x) (156, 15) @ W1 (15, 8), 4 positions per group -> relu_quant
-                    -> (8, 156) -> maxpool -> h1 (8, 78)
-    conv2 on chip:  im2col(h1) (37, 40) @ W2 (40, 8) ... -> h2 (8, 18)
-    fc on chip:     h2 flattened (144,) @ Wf (144, 8), raw sums -> 8 scores
+For one gesture x (3, 52):
+    conv1 on chip:  im2col(x) (48, 15) @ W1 (15, 8), 4 positions per group -> relu_quant
+                    -> (8, 48) -> maxpool -> h1 (8, 24)
+    conv2 on chip:  im2col(h1) (20, 40) @ W2 (40, 8) ... -> h2 (8, 10)
+    fc on chip:     h2 flattened (80,) @ Wf (80, 8), raw sums -> 8 scores
 """
 
 import json
