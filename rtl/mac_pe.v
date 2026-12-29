@@ -6,7 +6,9 @@
 // The first flag travels right with a, so in the array each PE starts its next
 // sum exactly when its old one ends, with no clear cycle and no drain.
 
-module mac_pe (
+module mac_pe #(
+    parameter AW = 32                  // accumulator width (tile_engine uses 24)
+) (
     input  wire               clk,
     input  wire               rst,     // everything goes to 0
     input  wire               clear,   // zero the accumulator (which means start a new dot product)
@@ -17,8 +19,8 @@ module mac_pe (
     output reg  signed [7:0]  a_out,   // pass a_in to the PE on the RIGHT (one tick later)
     output reg  signed [7:0]  b_out,   // pass b_in to the PE BELOW (one tick later)
     output reg                first_out, // pass first_in to the PE on the RIGHT (one tick later)
-    output reg  signed [31:0] acc,     // running total of a*b
-    output reg  signed [31:0] result   // the last finished sum (set when first_in arrives)
+    output reg  signed [AW-1:0] acc,     // running total of a*b
+    output reg  signed [AW-1:0] result   // the last finished sum (set when first_in arrives)
 );
 
     // run logic on the rising edge of the clock

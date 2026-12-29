@@ -7,14 +7,15 @@
 //
 // On tick t, feed column t of A (lane i = A[i][t]) and row t of B (lane j = B[t][j]).
 // After K real ticks, feed zeros for 2*(N-1) more; then acc_all holds C = A x B.
-// PE[i][j]'s result is in acc_all[(i*N + j)*32 +: 32].
+// PE[i][j]'s result is in acc_all[(i*N + j)*AW +: AW].
 //
 // Back to back instead: set first = 1 on the tick you feed k = 0 of each pass and
 // keep feeding with no gap. The flag gets skewed like a, so each PE starts its new
-// sum on the right tick; PE[i][j]'s finished sum is in result_all[(i*N + j)*32 +: 32].
+// sum on the right tick; PE[i][j]'s finished sum is in result_all[(i*N + j)*AW +: AW].
 
 module matmul_unit #(
-    parameter N = 4
+    parameter N  = 4,
+    parameter AW = 32       // accumulator width per PE
 ) (
     input  wire                 clk,
     input  wire                 rst,
@@ -23,8 +24,8 @@ module matmul_unit #(
     input  wire [N*8-1:0]       a_col,    // column t of A, one int8 per row
     input  wire [N*8-1:0]       b_row,    // row t of B, one int8 per column
     input  wire                 first,    // 1 = this tick is k = 0 of a new pass
-    output wire [N*N*32-1:0]    acc_all,  // C, flattened
-    output wire [N*N*32-1:0]    result_all // the last finished C, flattened
+    output wire [N*N*AW-1:0]    acc_all,  // C, flattened
+    output wire [N*N*AW-1:0]    result_all // the last finished C, flattened
 );
 
     // two internal wires, for the skewed a and the skewed b.
@@ -72,7 +73,7 @@ module matmul_unit #(
     );
 
     // used the skewed input in our systolic_arr
-    systolic_array #(.N(N)) arr (
+    systolic_array #(.N(N), .AW(AW)) arr (
         .clk    (clk),
         .rst    (rst),
         .clear  (clear),

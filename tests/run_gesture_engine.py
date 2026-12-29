@@ -7,8 +7,10 @@ Run from the tests folder:
 Same net and same golden checks as run_gesture.py. The difference is how the data
 gets in: the outside loads the buffers and pulses start, and the chip runs the passes
 by itself, back to back with no gap (the first flag starts each PE's next sum).
-Because b_buf keeps its contents, each group of filters (B) is loaded once and then
-reused for every group of windows (A), which stream through two A banks in turn.
+
+Weights live on the chip: every filter group of every layer is written into b_buf
+once, at startup, each in its own region. A pass names its region with b_base, so
+per gesture only the A tiles (windows) are sent. They stream through two A banks.
 
 Every byte written into a buffer is counted, so at the end you can compare with
 run_gesture.py, which sent both A and B again on every pass (the "before" column).
@@ -43,6 +45,7 @@ WEIGHTS = (
 # bytes written into each buffer, per layer (load_a / load_b add to these)
 bytes_sent = {}
 layer = {"name": None}
+weight_bytes = {"total": 0}  # written once at startup, not per gesture
 
 
 def now_cycles():
@@ -54,6 +57,10 @@ def now_cycles():
 
 def get_n(dut):
     return int(dut.N.value)
+
+
+def get_aw(dut):
+    return int(dut.AW.value)
 
 
 def pack(values, width=8):
@@ -83,7 +90,7 @@ class Monitor:
         self.results = [] # (acc, q) for every done pulse, in pass order
 
     async def run(self, dut):
-        n = get_n(dut)
+        n, aw = get_n(dut), get_aw(dut)
         ready_before = 1
         while True:
             await RisingEdge(dut.clk)
@@ -94,7 +101,7 @@ class Monitor:
             ready_before = ready
             if int(dut.done.value) == 1:
                 self.results.append(
-                    (unpack(dut.acc_all.value, n, 32), unpack(dut.q_all.value, n, 8))
+                    (unpack(dut.acc_all.value, n, aw), unpack(dut.q_all.value, n, 8))
                 )
 
 
@@ -110,6 +117,7 @@ async def reset(dut):
         "k_len",
         "shift",
         "a_bank",
+        "b_base",
         "a_we",
         "b_we",
         "a_addr",
@@ -135,8 +143,8 @@ async def wait_until(dut, cond):
         await FallingEdge(dut.clk)
 
 
-async def load_b(dut, B):
-    """B tile is (K x N): K numbers for each of N filters. b_buf[k] = row k.
+async def load_b(dut, B, base):
+    """B tile is (K x N): K numbers for each of N filters. b_buf[base + k] = row k.
     Only while the engine is idle."""
     n = get_n(dut)
     assert B.shape[1] == n, f"load_b wants exactly {n} columns (pad first), got {B.shape}"
@@ -144,14 +152,36 @@ async def load_b(dut, B):
     await wait_until(dut, lambda: int(dut.busy.value) == 0)
     for k in range(B.shape[0]):
         dut.b_we.value = 1
-        dut.b_addr.value = k
+        dut.b_addr.value = base + k
         dut.b_data.value = pack(B[k, :])
         await FallingEdge(dut.clk)
     dut.b_we.value = 0
-    count_bytes("B", B.size)
+    weight_bytes["total"] += B.size
 
 
-async def start_and_load(dut, A, bank, shift):
+def pad_filters(W, n):
+    """(K x out) -> (K x out padded to a multiple of n), zero filters on the right."""
+    return np.pad(W, ((0, 0), (0, (-W.shape[1]) % n)))
+
+
+async def load_weights(dut, mats):
+    """Write every filter group of every layer into b_buf once.
+    mats: {layer name: (K x out) matrix}. Returns {layer name: [base of each group]}."""
+    n = get_n(dut)
+    depth = 1 << int(dut.BKW.value)
+    bases, next_free = {}, 0
+    for name, W in mats.items():
+        Wp = pad_filters(W, n)
+        bases[name] = []
+        for c in range(0, Wp.shape[1], n):
+            assert next_free + Wp.shape[0] <= depth, "weights do not fit in b_buf"
+            await load_b(dut, Wp[:, c : c + n], next_free)
+            bases[name].append(next_free)
+            next_free += Wp.shape[0]
+    return bases
+
+
+async def start_and_load(dut, A, bank, shift, base):
     """Pulse start on the same cycle as writing column 0 of the A tile into `bank`,
     then one column per cycle. The engine never reads a column before it is written,
     so the pass can begin (or wait in the pending slot) while its A streams in."""
@@ -165,6 +195,7 @@ async def start_and_load(dut, A, bank, shift):
             dut.k_len.value = A.shape[1]
             dut.shift.value = shift
             dut.a_bank.value = bank
+            dut.b_base.value = base
         dut.a_we.value = 1
         dut.a_addr.value = (bank << kw) | k
         dut.a_data.value = pack(A[:, k])
@@ -181,58 +212,54 @@ async def start_and_load(dut, A, bank, shift):
 # ---------------------------------------------------------------- layers on the engine
 
 
-async def engine_layer(dut, A, W, shift, use_relu):
-    """One whole layer on tile_engine, passes back to back.
+async def engine_layer(dut, A, bases, out, shift, use_relu):
+    """One whole layer on tile_engine, every pass back to back in one stream.
 
-    A: (M x K)   every window (or, for fc, the one flattened input)
-    W: (K x out) every filter, one per column
+    A:     (M x K) every window (or, for fc, the one flattened input)
+    bases: where each group of n filters already sits in b_buf (from load_weights)
+    out:   number of real filters
     Returns (M x out): relu_quant results if use_relu, raw sums if not.
 
-    For each group of n filters: load B once (engine idle), then stream every group of
-    n windows through, ping-ponging the two A banks. Pass p starts as soon as pass p-1
-    has begun feeding (then the other bank is free), so the array never waits.
+    Every (filter group, window group) pair is one pass. Pass p starts as soon as
+    pass p-1 has begun feeding (then the other A bank is free), so the array never waits.
     """
     n = get_n(dut)
-    M, K = A.shape
-    out = W.shape[1]
-    Wp = np.pad(W, ((0, 0), (0, (-out) % n)))  # zero filters on the right
+    M = A.shape[0]
     Ap = np.pad(A, ((0, (-M) % n), (0, 0)))  # zero windows at the bottom
-    Mp, outp = Ap.shape[0], Wp.shape[1]
-    res = np.zeros((Mp, outp), dtype=np.int64)
+    Mp = Ap.shape[0]
+    res = np.zeros((Mp, n * len(bases)), dtype=np.int64)
 
-    for c in range(0, outp, n):  # each group of n filters
-        await load_b(dut, Wp[:, c : c + n])  # loaded once, reused below
-        first_result = len(mon.results)
-        begun = mon.begins
-        rows = list(range(0, Mp, n))
-        for p, r in enumerate(rows):  # each group of n windows
-            await wait_until(dut, lambda: mon.begins >= begun + p)
-            await start_and_load(dut, Ap[r : r + n], p % 2, shift)
-        dut.a_we.value = 0
-        await wait_until(dut, lambda: len(mon.results) >= first_result + len(rows))
-        for p, r in enumerate(rows):
-            acc, q = mon.results[first_result + p]
-            res[r : r + n, c : c + n] = q if use_relu else acc
+    passes = [(g, r) for g in range(len(bases)) for r in range(0, Mp, n)]
+    first_result = len(mon.results)
+    begun = mon.begins
+    for p, (g, r) in enumerate(passes):
+        await wait_until(dut, lambda: mon.begins >= begun + p)
+        await start_and_load(dut, Ap[r : r + n], p % 2, shift, bases[g])
+    dut.a_we.value = 0
+    await wait_until(dut, lambda: len(mon.results) >= first_result + len(passes))
+    for p, (g, r) in enumerate(passes):
+        acc, q = mon.results[first_result + p]
+        res[r : r + n, g * n : g * n + n] = q if use_relu else acc
 
     return res[:M, :out]
 
 
-async def conv_on_engine(dut, x, Wq, shift):
-    """like conv_on_chip in run_gesture.py, but one engine_layer call
-    does every window: im2col(x), B = filters as columns, then maxpool."""
-    A = im2col(x)
+def conv_b(Wq):
+    """Conv filters (F, C, k) as the B matrix (C*k x F): one filter per column."""
     F, C, k = Wq.shape
-    B = Wq.reshape(F, C * k).T
-    win = await engine_layer(dut, A, B, shift, True)
+    return Wq.reshape(F, C * k).T
+
+
+async def conv_on_engine(dut, x, bases, F, shift):
+    """like conv_on_chip in run_gesture.py, but one engine_layer call
+    does every window: im2col(x), the filters already in b_buf, then maxpool."""
+    win = await engine_layer(dut, im2col(x), bases, F, shift, True)
     return maxpool(win.T)
 
 
-async def fc_on_engine(dut, h, Wfq):
-    """h flattened is the A matrix (1 row), Wfq.T is B, raw sums.
-    Return the 8 scores."""
-    A = h.reshape(1, -1)
-    B = Wfq.T
-    scores = await engine_layer(dut, A, B, 0, False)
+async def fc_on_engine(dut, h, bases, out):
+    """h flattened is the A matrix (1 row), raw sums. Return the 8 scores."""
+    scores = await engine_layer(dut, h.reshape(1, -1), bases, out, 0, False)
     return scores[0]
 
 
@@ -250,6 +277,9 @@ async def run_gesture_engine(dut):
     y = d["y_test"][:count]
 
     await reset(dut)
+    bases = await load_weights(
+        dut, {"conv1": conv_b(W1q), "conv2": conv_b(W2q), "fc": Wfq.T}
+    )
     chip_preds = []
     layer_cycles = {"conv1": 0, "conv2": 0, "fc": 0}
 
@@ -260,7 +290,7 @@ async def run_gesture_engine(dut):
 
         t0 = now_cycles()
         layer["name"] = "conv1"
-        h1 = await conv_on_engine(dut, x, W1q, shift1)
+        h1 = await conv_on_engine(dut, x, bases["conv1"], W1q.shape[0], shift1)
         t1 = now_cycles()
         assert h1 is not None, "conv_on_engine returned nothing"
         assert np.array_equal(
@@ -268,14 +298,14 @@ async def run_gesture_engine(dut):
         ), f"conv1 mismatch on gesture {i} ({GESTURES[y[i]]})"
 
         layer["name"] = "conv2"
-        h2 = await conv_on_engine(dut, h1, W2q, shift2)
+        h2 = await conv_on_engine(dut, h1, bases["conv2"], W2q.shape[0], shift2)
         t2 = now_cycles()
         assert np.array_equal(
             h2, g_h2
         ), f"conv2 mismatch on gesture {i} ({GESTURES[y[i]]})"
 
         layer["name"] = "fc"
-        scores = await fc_on_engine(dut, h2, Wfq)
+        scores = await fc_on_engine(dut, h2, bases["fc"], Wfq.shape[0])
         t3 = now_cycles()
         assert scores is not None, "fc_on_engine returned nothing"
         assert np.array_equal(
@@ -308,5 +338,7 @@ async def run_gesture_engine(dut):
     lines.append(
         f"total bytes per gesture: {total:.0f} (before: {sum(before.values())})"
     )
+    lines.append(f"weights: {weight_bytes['total']} bytes, written once at startup")
+    lines.append(f"N = {get_n(dut)}, accumulators {get_aw(dut)} bits")
     lines.append("cycles include loading the buffers (one entry per clock)")
     dut._log.info("\n".join(lines))

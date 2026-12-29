@@ -1,7 +1,9 @@
 """Tests for tile_engine: on-chip A/B buffers + a back-to-back pass controller + matmul_unit.
 
 How every test talks to the chip:
-    1. load_b writes the B tile (row k of B into b_buf[k]) while the engine is idle.
+    1. load_b writes a B tile (row k of B into b_buf[base + k]) while the engine is idle.
+       b_buf is big enough for every weight of the net, so B tiles are loaded once and
+       each pass says where its tile starts (b_base).
     2. load_a writes an A tile into one of the two A banks (column k into bank b, entry k).
     3. start_pass pulses start with K, shift and the A bank. While a pass is feeding, the
        next start waits in the pending slot (ready = 0) and begins with no gap.
@@ -9,8 +11,10 @@ How every test talks to the chip:
        Passes come out in the order they were started, and each must equal
        acc = A @ B and q = relu_quant(acc, shift) = min(max(acc, 0) >> shift, 127).
 
-Timing the tests check (N = 4, KMIN = 2N - 1 = 7, K_eff = max(K, KMIN)):
-    - from idle: done comes exactly K_eff + 2N - 1 cycles after the edge that saw start
+Timing the tests check (KMIN = 2N - 1, K_eff = max(K, KMIN)):
+    - from idle: done comes exactly K_eff + 3N cycles after the edge that saw start
+      (1 cycle of buffer read register, K_eff feed, 2N - 1 until every PE is done,
+      then N cycles for the N shared relu_quants to do one row each)
     - back to back: each done comes exactly K_eff (of that pass) cycles after the last one,
       so the array never waits between passes
 
@@ -39,6 +43,15 @@ def get_n(dut):
 
 def get_kw(dut):
     return int(dut.KW.value)
+
+
+def get_aw(dut):
+    return int(dut.AW.value)
+
+
+def latency(dut, K):
+    """Cycles from the start edge to done, for a pass that starts while idle."""
+    return k_eff(dut, K) + 3 * get_n(dut)
 
 
 def k_eff(dut, K):
@@ -99,7 +112,7 @@ class Engine:
         cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
         await FallingEdge(dut.clk)
         dut.rst.value = 1
-        for name in ("start", "k_len", "shift", "a_bank", "a_we", "b_we",
+        for name in ("start", "k_len", "shift", "a_bank", "b_base", "a_we", "b_we",
                      "a_addr", "b_addr", "a_data", "b_data"):
             getattr(dut, name).value = 0
         for _ in range(2):
@@ -120,7 +133,7 @@ class Engine:
                 self.begins.append(self.cycle)  # the pending pass just began
             ready_before = ready
             if bit(dut.done):
-                self.dones.append((self.cycle, unpack(dut, "acc_all", self.n, 32),
+                self.dones.append((self.cycle, unpack(dut, "acc_all", self.n, get_aw(dut)),
                                    unpack(dut, "q_all", self.n, 8)))
 
     async def wait_cycles(self, c):
@@ -151,18 +164,18 @@ async def load_a(dut, A, bank):
     dut.a_we.value = 0
 
 
-async def load_b(dut, B):
-    """B is (K x N). Writes row k of B into b_buf[k], one per clock."""
+async def load_b(dut, B, base=0):
+    """B is (K x N). Writes row k of B into b_buf[base + k], one per clock."""
     for k in range(B.shape[0]):
         await FallingEdge(dut.clk)
         dut.b_we.value = 1
-        dut.b_addr.value = k
+        dut.b_addr.value = base + k
         dut.b_data.value = pack(B[k, :])
     await FallingEdge(dut.clk)
     dut.b_we.value = 0
 
 
-async def start_pass(eng, K, shift, bank):
+async def start_pass(eng, K, shift, bank, base=0):
     """Wait until ready = 1, then pulse start for one cycle (call right after a falling edge)."""
     dut = eng.dut
     await eng.wait_until(lambda: bit(dut.ready) == 1, "ready = 1")
@@ -170,6 +183,7 @@ async def start_pass(eng, K, shift, bank):
     dut.k_len.value = K
     dut.shift.value = shift
     dut.a_bank.value = bank
+    dut.b_base.value = base
     await RisingEdge(dut.clk)
     await ReadOnly()
     edge = eng.cycle + 1  # the monitor counts this same edge
@@ -181,7 +195,7 @@ async def start_pass(eng, K, shift, bank):
     dut.start.value = 0
 
 
-async def start_and_load(eng, A, bank, shift):
+async def start_and_load(eng, A, bank, shift, base=0):
     """Pulse start on the same cycle as writing column 0 of A, then one column per cycle.
 
     The engine reads column k no earlier than the cycle it is written, so this is safe even
@@ -197,6 +211,7 @@ async def start_and_load(eng, A, bank, shift):
             dut.k_len.value = A.shape[1]
             dut.shift.value = shift
             dut.a_bank.value = bank
+            dut.b_base.value = base
             began_before = len(eng.begins)
         elif k == 1:
             dut.start.value = 0
@@ -215,9 +230,11 @@ async def start_and_load(eng, A, bank, shift):
         dut.start.value = 0
 
 
-async def run_stream(eng, A_tiles, B, shifts, gaps=None):
-    """Run len(A_tiles) passes with one B (pass p uses B[:K_p]), ping-ponging the A banks.
+async def run_stream(eng, A_tiles, B, shifts, gaps=None, regions=None):
+    """Run len(A_tiles) passes, ping-ponging the A banks.
 
+    B: one matrix, loaded at base 0 here (pass p uses B[:K_p]). Or B = None and
+    regions[p] = (base, B_p): tiles already sitting in b_buf, pass p uses B_p at base.
     Pass p is started (with its A streaming in) as soon as pass p-1 has begun feeding,
     because from then on bank p % 2 is free. gaps[p] = extra cycles to wait before
     pass p (a late driver). Checks every result."""
@@ -225,29 +242,31 @@ async def run_stream(eng, A_tiles, B, shifts, gaps=None):
     await eng.wait_idle()
     first_done = len(eng.dones)
     begun = len(eng.begins)
-    await load_b(dut, B)
+    if regions is None:
+        await load_b(dut, B)
+        regions = [(0, B)] * len(A_tiles)
     for p, A in enumerate(A_tiles):
         if gaps and gaps[p]:
             await eng.wait_cycles(gaps[p])
         await eng.wait_until(lambda: len(eng.begins) >= begun + p, f"pass {p - 1} to begin")
-        await start_and_load(eng, A, p % 2, shifts[p])
+        await start_and_load(eng, A, p % 2, shifts[p], base=regions[p][0])
     await FallingEdge(dut.clk)
     dut.a_we.value = 0
     await eng.wait_until(lambda: len(eng.dones) >= first_done + len(A_tiles), "all done pulses")
     got = eng.dones[first_done:]
     for p, (A, (_, acc, q)) in enumerate(zip(A_tiles, got)):
         K = A.shape[1]
-        want = A @ B[:K]
+        want = A @ regions[p][1][:K]
         assert np.array_equal(acc, want), (
-            f"pass {p} (K = {K}, bank {p % 2}): acc_all wrong\nexpected:\n{want}\ngot:\n{acc}"
+            f"pass {p} (K = {K}, bank {p % 2}, b_base {regions[p][0]}): acc_all wrong\nexpected:\n{want}\ngot:\n{acc}"
         )
         wq = relu_quant(want, shifts[p])
         assert np.array_equal(q, wq), f"pass {p}: q_all wrong for shift {shifts[p]}\nexpected:\n{wq}\ngot:\n{q}"
     return got
 
 
-async def stream(eng, A_tiles, B, shifts, gaps=None):
-    return await run_stream(eng, A_tiles, B, shifts, gaps)
+async def stream(eng, A_tiles, B, shifts, gaps=None, regions=None):
+    return await run_stream(eng, A_tiles, B, shifts, gaps, regions)
 
 
 def check_spacing(eng, got, A_tiles, what):
@@ -261,21 +280,21 @@ def check_spacing(eng, got, A_tiles, what):
         )
 
 
-async def one_pass(eng, A, B, shift, bank=0):
+async def one_pass(eng, A, B, shift, bank=0, base=0):
     """Load B and A, start, check the result and that done came exactly on time."""
     dut, n = eng.dut, eng.n
     await eng.wait_idle()
     before = len(eng.dones)
-    await load_b(dut, B)
+    await load_b(dut, B, base)
     await load_a(dut, A, bank)
-    await start_pass(eng, A.shape[1], shift, bank)
+    await start_pass(eng, A.shape[1], shift, bank, base)
     await eng.wait_until(lambda: len(eng.dones) > before, "done")
     cyc, acc, q = eng.dones[before]
     K = A.shape[1]
     took = cyc - eng.starts[-1]
-    assert took == k_eff(dut, K) + 2 * n - 1, (
+    assert took == latency(dut, K), (
         f"K = {K}: done came {took} cycles after start, "
-        f"expected K_eff + 2N - 1 = {k_eff(dut, K)} + {2 * n - 1} = {k_eff(dut, K) + 2 * n - 1}"
+        f"expected K_eff + 3N = {k_eff(dut, K)} + {3 * n} = {latency(dut, K)}"
     )
     want = A @ B
     assert np.array_equal(acc, want), f"K = {K}: acc_all wrong\nexpected:\n{want}\ngot:\n{acc}"
@@ -299,11 +318,11 @@ async def test_identity(dut):
 
 @cocotb.test()
 async def test_single_pass_lengths(dut):
-    """One pass at a time for K = 1, 2, 6, 7, 15, 40, 80 (K < 7 is padded with zeros)."""
+    """One pass at a time for K = 1, 2, 6, 7, 14, 15, 16, 40, 80 (K < 2N - 1 is padded with zeros)."""
     eng = Engine(dut)
     await eng.begin()
     rng = np.random.default_rng(1)
-    for K in (1, 2, 6, 7, 15, 40, 80):
+    for K in (1, 2, 6, 7, 14, 15, 16, 40, 80):
         await one_pass(eng, rand_tile(rng, eng.n, K), rand_tile(rng, K, eng.n), shift=8)
 
 
@@ -336,7 +355,7 @@ async def test_relu_quant_shifts(dut):
 
 @cocotb.test()
 async def test_back_to_back(dut):
-    """10 passes of K = 15 with one B and ping-pong A: done every 15 cycles exactly."""
+    """10 passes of K = 15 with one B and ping-pong A: done every K_eff cycles exactly."""
     eng = Engine(dut)
     await eng.begin()
     rng = np.random.default_rng(4)
@@ -346,8 +365,9 @@ async def test_back_to_back(dut):
     got = await stream(eng, A_tiles, B, [8] * 10)
     check_spacing(eng, got, A_tiles, "K = 15 stream")
     total = got[-1][0] - eng.starts[-10]
-    assert total == 10 * K + 2 * n - 1, (
-        f"10 passes took {total} cycles from the first start, expected 10*15 + 2N - 1 = {10 * K + 2 * n - 1}"
+    want = 9 * k_eff(dut, K) + latency(dut, K)
+    assert total == want, (
+        f"10 passes took {total} cycles from the first start, expected 9 * K_eff + latency = {want}"
     )
 
 
@@ -404,15 +424,33 @@ async def test_late_driver(dut):
 
 
 @cocotb.test()
-async def test_new_b_between_groups(dut):
-    """Two filter groups: B is reloaded (while idle) between two streams of A tiles."""
+async def test_weights_stay(dut):
+    """Three B tiles loaded once at different bases, then many streams that switch
+    between them (even inside one stream) without ever reloading B."""
     eng = Engine(dut)
     await eng.begin()
     rng = np.random.default_rng(9)
-    n, K = eng.n, 20
+    n = eng.n
+    tiles = [(0, rand_tile(rng, 15, n)), (15, rand_tile(rng, 40, n)), (55, rand_tile(rng, 80, n))]
+    for base, B in tiles:
+        await load_b(dut, B, base)
     for _ in range(2):
-        B = rand_tile(rng, K, n)
-        await stream(eng, [rand_tile(rng, n, K) for _ in range(5)], B, [7] * 5)
+        order = [0, 0, 1, 2, 1, 0, 2]
+        regions = [tiles[t] for t in order]
+        A_tiles = [rand_tile(rng, n, tiles[t][1].shape[0]) for t in order]
+        got = await stream(eng, A_tiles, None, [8] * len(order), regions=regions)
+        check_spacing(eng, got, A_tiles, "stream switching b_base")
+
+
+@cocotb.test()
+async def test_biggest_sum_fits(dut):
+    """K = 255 (the largest), all -128: 255 * 16384 = 4,177,920 must fit in AW bits."""
+    eng = Engine(dut)
+    await eng.begin()
+    n = eng.n
+    A = np.full((n, 255), -128)
+    await one_pass(eng, A, np.full((255, n), -128), shift=15)
+    await one_pass(eng, A, np.full((255, n), 127), shift=0)
 
 
 @cocotb.test()
