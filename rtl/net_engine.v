@@ -1,8 +1,9 @@
 // net_engine.v
-// The whole gesture CNN on the chip: write the 156 input bytes, pulse start, and the
-// answer (which gesture, 0..7) comes out. Nothing crosses the wire between layers.
+// The whole gesture CNN on the chip: write the input bytes (C_IN x L_IN: 156 for the
+// accelerometer only, 312 with the gyroscope too), pulse start, and the answer (which
+// gesture, 0..7) comes out. Nothing crosses the wire between layers.
 //
-//   in_we/in_addr/in_data ──► x_mem (3 x 52)
+//   in_we/in_addr/in_data ──► x_mem (C_IN x 52)
 //                               │
 //          ┌────────────────────┴───── sequencer: for each layer, for each group of
 //          │                           N windows, build every column of A from the
@@ -22,13 +23,14 @@
 // covers windows p = N*g .. N*g + N-1, so column k needs x[c][N*g + t + i] for lane i.
 // So every column of a pass, for one channel c, comes out of the same short stretch of
 // memory, the "line": x[c][N*g .. N*g + N+KS-2] (12 bytes). The line is picked by (c, g),
-// and lane i takes line[i + t]. The activations are small (156 + 192 + 80 bytes), so they
+// and lane i takes line[i + t]. The activations are small (x + 192 + 80 bytes), so they
 // live in flip-flops. Every index below is a constant inside its loop, which keeps the
 // muxes small (a computed index into the whole memory would build a huge shifter).
 //
 // Weights: load every layer's B once (b_we/b_addr/b_data, while busy = 0), as rows of
 // N filters (padded with zero filters up to N columns):
-//   conv1 at 0          K1 = C_IN*KS rows   (row k = filter weights for column k)
+//   conv1 at 0          K1 = C_IN*KS rows   (row k = filter weights for column k,
+//                                           k = c*KS + t, the same order as im2col)
 //   conv2 at K1         K2 = F*KS rows
 //   fc    at K1 + K2    KF = F*P2 rows      (Wf transposed)
 //
@@ -40,7 +42,7 @@ module net_engine #(
     parameter KW   = 8,
     parameter BKW  = 10,
     parameter AW   = 24,
-    parameter C_IN = 3,      // input channels (x, y, z)
+    parameter C_IN = 3,      // input channels: 3 = acceleration x/y/z, 6 = + rotation x/y/z
     parameter L_IN = 52,     // input length
     parameter KS   = 5,      // conv kernel size
     parameter NCLS = 8       // classes (at most N)
@@ -50,7 +52,7 @@ module net_engine #(
 
     // the gesture: x[c][t] at in_addr = c*L_IN + t
     input  wire                 in_we,
-    input  wire [7:0]           in_addr,
+    input  wire [8:0]           in_addr,    // up to 512 bytes
     input  wire signed [7:0]    in_data,
 
     // weights, once (see the layout above)
@@ -73,7 +75,7 @@ module net_engine #(
     localparam P1  = L1 / 2;                 // after pooling (24)
     localparam L2  = P1 - KS + 1;            // conv2 windows (20)
     localparam P2  = L2 / 2;                 // after pooling (10)
-    localparam K1  = C_IN * KS;              // 15
+    localparam K1  = C_IN * KS;              // 15 (30 with the gyroscope)
     localparam K2  = F * KS;                 // 40
     localparam KF  = F * P2;                 // 80
     localparam NP1 = (L1 + N - 1) / N;       // conv1 passes (6)
@@ -81,6 +83,7 @@ module net_engine #(
     localparam B1  = 0, B2 = K1, BF = K1 + K2;
     localparam H   = N / 2;                  // pooled positions per pass
     localparam LN  = N + KS - 1;             // line length (12)
+    localparam CMAX = (C_IN > F) ? C_IN : F; // most channels any conv layer reads
 
     localparam S_IDLE = 2'd0, S_RUN = 2'd1, S_WAIT = 2'd2, S_ARG = 2'd3;
 
@@ -119,14 +122,14 @@ module net_engine #(
     integer cc, gg, m, p;
     always @(*) begin
         line = 0;
-        for (cc = 0; cc < F; cc = cc + 1)
+        for (cc = 0; cc < CMAX; cc = cc + 1)
             for (gg = 0; gg < NP1; gg = gg + 1)
                 if (c == cc && g == gg)
                     for (m = 0; m < LN; m = m + 1) begin
                         p = N*gg + m;
                         if (layer == 2'd0 && cc < C_IN && p < L_IN)
                             line[m*8 +: 8] = x_mem[(cc*L_IN + p)*8 +: 8];
-                        if (layer == 2'd1 && gg < NP2 && p < P1)
+                        if (layer == 2'd1 && cc < F && gg < NP2 && p < P1)
                             line[m*8 +: 8] = h1_mem[(cc*P1 + p)*8 +: 8];
                     end
     end

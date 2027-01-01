@@ -35,8 +35,9 @@ from gesture_model.gesture_quantize import (
 
 WEIGHTS = Path(__file__).resolve().parent.parent / "python" / "gesture_model" / "gesture_weights_int8.npz"
 
-C_IN, L_IN, KS, F, NCLS = 3, 52, 5, 8, 8
+L_IN, KS, F, NCLS = 52, 5, 8, 8
 P1, P2 = (L_IN - KS + 1) // 2, ((L_IN - KS + 1) // 2 - KS + 1) // 2
+C_IN = 3  # set from the chip's C_IN parameter by reset()
 
 
 # ---------------------------------------------------------------- golden model
@@ -78,6 +79,8 @@ def unpack(raw, count, width, signed):
 
 
 async def reset(dut):
+    global C_IN
+    C_IN = int(dut.C_IN.value)
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
     await FallingEdge(dut.clk)
     dut.rst.value = 1
@@ -181,6 +184,9 @@ async def test_real_gestures(dut):
     await reset(dut)
     w = np.load(WEIGHTS)
     W1, W2, Wf = (w[k].astype(np.int64) for k in ("W1q", "W2q", "Wfq"))
+    if W1.shape[1] != C_IN:
+        dut._log.info(f"skipped: the saved weights take {W1.shape[1]} channels, this chip {C_IN}")
+        return
     s1, s2 = int(w["shift1"]), int(w["shift2"])
     await load_weights(dut, W1, W2, Wf)
 

@@ -1,0 +1,75 @@
+<phyphox version="1.14" locale="en">
+    <title>alvin gestures</title>
+    <category>alvin</category>
+    <description>
+        Accelerometer (with g) and gyroscope together at 100 samples per second, for
+        recording gestures for the alvin chip. Turn on remote access (menu, top right) and
+        let gesture_record.py start and stop the measurement.
+    </description>
+    <data-containers>
+        <container size="0">accX</container>
+        <container size="0">accY</container>
+        <container size="0">accZ</container>
+        <container size="0">acc_time</container>
+        <container size="0">gyrX</container>
+        <container size="0">gyrY</container>
+        <container size="0">gyrZ</container>
+        <container size="0">gyr_time</container>
+    </data-containers>
+    <input>
+        <sensor type="accelerometer" rate="100">
+            <output component="x">accX</output>
+            <output component="y">accY</output>
+            <output component="z">accZ</output>
+            <output component="t">acc_time</output>
+        </sensor>
+        <sensor type="gyroscope" rate="100">
+            <output component="x">gyrX</output>
+            <output component="y">gyrY</output>
+            <output component="z">gyrZ</output>
+            <output component="t">gyr_time</output>
+        </sensor>
+    </input>
+    <views>
+        <view label="Sensors">
+            <graph label="Acceleration x" labelX="t" unitX="s" labelY="a" unitY="m/s²" partialUpdate="true">
+                <input axis="x">acc_time</input>
+                <input axis="y">accX</input>
+            </graph>
+            <graph label="Acceleration y" labelX="t" unitX="s" labelY="a" unitY="m/s²" partialUpdate="true">
+                <input axis="x">acc_time</input>
+                <input axis="y">accY</input>
+            </graph>
+            <graph label="Acceleration z" labelX="t" unitX="s" labelY="a" unitY="m/s²" partialUpdate="true">
+                <input axis="x">acc_time</input>
+                <input axis="y">accZ</input>
+            </graph>
+            <graph label="Rotation x" labelX="t" unitX="s" labelY="ω" unitY="rad/s" partialUpdate="true">
+                <input axis="x">gyr_time</input>
+                <input axis="y">gyrX</input>
+            </graph>
+            <graph label="Rotation y" labelX="t" unitX="s" labelY="ω" unitY="rad/s" partialUpdate="true">
+                <input axis="x">gyr_time</input>
+                <input axis="y">gyrY</input>
+            </graph>
+            <graph label="Rotation z" labelX="t" unitX="s" labelY="ω" unitY="rad/s" partialUpdate="true">
+                <input axis="x">gyr_time</input>
+                <input axis="y">gyrZ</input>
+            </graph>
+        </view>
+    </views>
+    <export>
+        <set name="Accelerometer">
+            <data name="Time (s)">acc_time</data>
+            <data name="X (m/s^2)">accX</data>
+            <data name="Y (m/s^2)">accY</data>
+            <data name="Z (m/s^2)">accZ</data>
+        </set>
+        <set name="Gyroscope">
+            <data name="Time (s)">gyr_time</data>
+            <data name="X (rad/s)">gyrX</data>
+            <data name="Y (rad/s)">gyrY</data>
+            <data name="Z (rad/s)">gyrZ</data>
+        </set>
+    </export>
+</phyphox>
